@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#111827" />
+  <meta name="theme-color" content="#0f172a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>어디야? · 3초 위치 공유</title>
+  <title>어디야? · 실시간 위치·방향 공유</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js" crossorigin=""></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -17,9 +18,9 @@
       --text: #f8fafc;
       --muted: #94a3b8;
       --primary: #3b82f6;
-      --primary-hover: #2563eb;
       --accent: #f97316;
       --green: #10b981;
+      --red: #ef4444;
       --border: rgba(255, 255, 255, 0.1);
       --radius: 16px;
     }
@@ -37,7 +38,7 @@
     .app {
       max-width: 520px;
       margin: 0 auto;
-      padding: 14px 14px calc(24px + env(safe-area-inset-bottom));
+      padding: 14px 14px calc(28px + env(safe-area-inset-bottom));
       display: flex;
       flex-direction: column;
       gap: 12px;
@@ -59,17 +60,21 @@
     }
     .badge {
       font-size: 11px;
-      font-weight: 600;
-      padding: 4px 8px;
+      font-weight: 700;
+      padding: 4px 9px;
       border-radius: 999px;
       background: rgba(59, 130, 246, 0.18);
       color: #93c5fd;
+    }
+    .badge.live {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
     }
 
     .map-wrap {
       position: relative;
       width: 100%;
-      height: 290px;
+      height: 270px;
       border-radius: var(--radius);
       overflow: hidden;
       border: 1px solid var(--border);
@@ -103,6 +108,56 @@
       gap: 10px;
     }
 
+    /* 실시간 나침반 / 방향·거리 HUD */
+    .compass-card {
+      background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      border-radius: var(--radius);
+      padding: 14px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .compass-dial {
+      width: 76px;
+      height: 76px;
+      flex-shrink: 0;
+      border-radius: 50%;
+      background: rgba(16, 185, 129, 0.1);
+      border: 2px solid rgba(16, 185, 129, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+    }
+    .compass-arrow {
+      width: 44px;
+      height: 44px;
+      transition: transform 0.15s ease-out;
+    }
+    .compass-info {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .compass-dist {
+      font-size: 22px;
+      font-weight: 800;
+      color: #6ee7b7;
+      letter-spacing: -0.02em;
+    }
+    .compass-dir {
+      font-size: 13px;
+      color: #e2e8f0;
+      font-weight: 600;
+    }
+    .compass-sub {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
     .row {
       display: flex;
       gap: 8px;
@@ -126,7 +181,7 @@
       border: none;
       border-radius: 12px;
       font-weight: 700;
-      font-size: 15px;
+      font-size: 14px;
       cursor: pointer;
       display: inline-flex;
       align-items: center;
@@ -142,23 +197,34 @@
       color: #fff;
       padding: 14px 16px;
       width: 100%;
+      font-size: 15px;
     }
-    .btn-accent {
-      background: var(--accent);
+    .btn-live-on {
+      background: var(--red);
       color: #fff;
-      padding: 14px 16px;
+      padding: 13px 16px;
       width: 100%;
+      font-size: 15px;
+    }
+    .btn-live-off {
+      background: var(--surface-2);
+      color: #93c5fd;
+      border: 1px solid rgba(59, 130, 246, 0.45);
+      padding: 13px 16px;
+      width: 100%;
+      font-size: 15px;
     }
     .btn-green {
       background: var(--green);
       color: #052e16;
       padding: 13px 16px;
       width: 100%;
+      font-size: 15px;
     }
     .btn-ghost {
       background: var(--surface-2);
       color: var(--text);
-      padding: 11px 12px;
+      padding: 10px 12px;
       font-size: 13px;
       border: 1px solid var(--border);
     }
@@ -180,7 +246,7 @@
     .person-box {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       padding: 12px;
       border-radius: 12px;
       background: var(--surface-2);
@@ -200,17 +266,18 @@
       line-height: 1.45;
     }
 
-    .distance-bar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      background: rgba(16, 185, 129, 0.14);
-      border: 1px solid rgba(16, 185, 129, 0.35);
-      color: #6ee7b7;
-      border-radius: 12px;
-      padding: 10px 12px;
-      font-size: 13px;
-      font-weight: 700;
+    .live-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      margin-right: 4px;
+      animation: pulse 1.4s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(1.25); }
     }
 
     .toast {
@@ -237,29 +304,41 @@
 <body>
   <div class="app">
     <header>
-      <div class="brand">📍 어디야? <span class="badge" id="modeBadge">내 위치 보내기</span></div>
-      <button class="btn-ghost" id="resetBtn" title="새로 시작">새로고침</button>
+      <div class="brand">📍 어디야? <span class="badge" id="modeBadge">준비됨</span></div>
+      <div class="row">
+        <button class="btn-ghost" id="compassBtn" title="나침반 방향 켜기">🧭 나침반</button>
+        <button class="btn-ghost" id="resetBtn" title="새로 시작">새로고침</button>
+      </div>
     </header>
 
     <div class="map-wrap">
       <div id="map"></div>
-      <div class="map-hint">지도를 탭하면 핀 위치를 직접 옮길 수 있어요</div>
+      <div class="map-hint">지도를 탭하면 내 핀 위치를 직접 옮길 수 있어요</div>
     </div>
 
-    <!-- 두 사람 다 찍혔을 때 거리 표시 -->
-    <div id="distanceBar" class="distance-bar hidden">
-      <span id="distanceText">서로 거리 계산 중...</span>
-      <button class="btn-ghost" id="midBtn" style="padding: 6px 10px; font-size: 12px;">중간지점 보기</button>
+    <!-- 실시간 거리 & 방향 나침반 HUD -->
+    <div id="compassCard" class="compass-card hidden">
+      <div class="compass-dial">
+        <svg id="compassArrow" class="compass-arrow" viewBox="0 0 64 64" fill="none">
+          <path d="M32 6L48 54L32 44L16 54L32 6Z" fill="#10b981" stroke="#ffffff" stroke-width="2.5" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="compass-info">
+        <div class="compass-dist" id="compassDist">- m</div>
+        <div class="compass-dir" id="compassDir">방향 계산 중...</div>
+        <div class="compass-sub" id="compassSub">나침반 버튼을 누르면 폰 방향에 맞춰 화살표가 돌아갑니다</div>
+      </div>
+      <button class="btn-ghost" id="midBtn" style="padding: 8px 10px; font-size: 12px;">중간</button>
     </div>
 
-    <!-- 상대방 위치 카드 (링크로 받았을 때 표시) -->
+    <!-- 상대방 위치 카드 -->
     <div id="partnerCard" class="card hidden">
       <div class="person-box partner">
         <div class="person-title">
           <span id="partnerLabel">🟠 상대방 위치</span>
           <span id="partnerTime" style="font-weight:500; color:var(--muted);"></span>
         </div>
-        <div class="person-sub" id="partnerDesc">좌표 불러오는 중...</div>
+        <div class="person-sub" id="partnerDesc">좌표 수신 중...</div>
       </div>
       <div style="font-size:12px; color:var(--muted); font-weight:600;">상대방 위치로 바로 길찾기</div>
       <div class="nav-grid">
@@ -269,27 +348,33 @@
       </div>
     </div>
 
-    <!-- 내 위치 입력 & 공유 카드 -->
+    <!-- 내 위치 입력 & 실시간 공유 카드 -->
     <div class="card">
       <div class="row">
         <input type="text" id="myMemo" placeholder="한 줄 메모 (예: 목동역 2번 출구 앞, 스타벅스)" maxlength="30" />
       </div>
 
-      <button class="btn-primary" id="locateBtn">
-        📡 내 현재 위치 찍기
+      <div class="row">
+        <button class="btn-primary" id="locateBtn" style="flex:1;">
+          📡 내 위치 찍기
+        </button>
+      </div>
+
+      <button class="btn-live-off hidden" id="liveBtn">
+        🔴 실시간 이동 추적 켜기 (자동 갱신)
       </button>
 
       <div id="myResult" class="hidden" style="display:flex; flex-direction:column; gap:10px;">
         <div class="person-box">
           <div class="person-title">
-            <span>🔵 내 위치 찍힘</span>
+            <span id="myStatusTitle">🔵 내 위치 찍힘</span>
             <span id="myAcc" style="font-weight:500; color:var(--muted);"></span>
           </div>
           <div class="person-sub" id="myCoords">-</div>
         </div>
 
         <button class="btn-green" id="shareBtn">
-          💬 카톡·문자로 위치 링크 보내기
+          💬 카톡·문자로 실시간 방 링크 보내기
         </button>
 
         <div class="row">
@@ -309,14 +394,27 @@
       attribution: '© OpenStreetMap'
     }).addTo(map);
 
-    let me = null;      // { lat, lng, memo }
-    let partner = null; // { lat, lng, memo }
+    const el = (id) => document.getElementById(id);
+    const uid = sessionStorage.getItem('eodiya_uid') || (() => {
+      const v = 'u_' + Math.random().toString(36).slice(2, 10);
+      sessionStorage.setItem('eodiya_uid', v);
+      return v;
+    })();
+
+    let roomId = null;
+    let me = null;       // { lat, lng, memo, ts }
+    let partner = null;  // { lat, lng, memo, ts, uid }
     let myMarker = null;
     let partnerMarker = null;
     let midMarker = null;
     let line = null;
+    let fittedOnce = false;
 
-    const el = (id) => document.getElementById(id);
+    let watchId = null;
+    let liveActive = false;
+    let mqttClient = null;
+    let mqttConnected = false;
+    let phoneHeading = null; // 0..360 (true/compass north)
 
     function showToast(msg) {
       const t = el('toast');
@@ -325,10 +423,13 @@
       setTimeout(() => t.classList.remove('show'), 2200);
     }
 
-    function makeIcon(color) {
+    function makeIcon(color, pulse = false) {
+      const ring = pulse
+        ? `<div style="position:absolute;inset:-6px;border-radius:50%;border:2px solid ${color};opacity:0.6;"></div>`
+        : '';
       return L.divIcon({
         className: 'custom-pin',
-        html: `<div style="width:20px;height:20px;border-radius:50%;background:${color};border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.5);"></div>`,
+        html: `<div style="position:relative;width:20px;height:20px;border-radius:50%;background:${color};border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,0.5);">${ring}</div>`,
         iconSize: [20, 20],
         iconAnchor: [10, 10]
       });
@@ -344,16 +445,65 @@
       return 2 * R * Math.asin(Math.sqrt(s));
     }
 
-    function updateNavLinks(target, prefix = 'nav') {
+    function calcBearing(a, b) {
+      const toRad = (d) => (d * Math.PI) / 180;
+      const toDeg = (r) => (r * 180) / Math.PI;
+      const lat1 = toRad(a.lat);
+      const lat2 = toRad(b.lat);
+      const dLng = toRad(b.lng - a.lng);
+      const y = Math.sin(dLng) * Math.cos(lat2);
+      const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLng);
+      return (toDeg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    function cardinalKo(deg) {
+      const dirs = ['북쪽', '북동쪽', '동쪽', '남동쪽', '남쪽', '남서쪽', '서쪽', '북서쪽'];
+      return dirs[Math.round(deg / 45) % 8];
+    }
+
+    function relativeClock(relDeg) {
+      const dirs = ['정면(12시)', '오른쪽 앞(1~2시)', '오른쪽(3시)', '오른쪽 뒤(4~5시)', '뒤쪽(6시)', '왼쪽 뒤(7~8시)', '왼쪽(9시)', '왼쪽 앞(10~11시)'];
+      return dirs[Math.round(((relDeg % 360) + 360) % 360 / 45) % 8];
+    }
+
+    function updateNavLinks(target) {
       const name = encodeURIComponent(target.memo || '만날 위치');
       const { lat, lng } = target;
-      el(`${prefix}Kakao`).href = `https://map.kakao.com/link/to/${name},${lat},${lng}`;
-      if (el(`${prefix}Naver`)) {
-        el(`${prefix}Naver`).href = `https://map.naver.com/v5/directions/-/${lng},${lat},${name}/-/transit`;
+      el('navKakao').href = `https://map.kakao.com/link/to/${name},${lat},${lng}`;
+      el('navNaver').href = `https://map.naver.com/v5/directions/-/${lng},${lat},${name}/-/transit`;
+      el('navTmap').href  = `https://apis.openapi.sk.com/tmap/app/routes?appKey=&name=${name}&lon=${lng}&lat=${lat}`;
+    }
+
+    function updateCompassHUD() {
+      if (!me || !partner) {
+        el('compassCard').classList.add('hidden');
+        return;
       }
-      if (el(`${prefix}Tmap`)) {
-        el(`${prefix}Tmap`).href = `https://apis.openapi.sk.com/tmap/app/routes?appKey=&name=${name}&lon=${lng}&lat=${lat}`;
+      el('compassCard').classList.remove('hidden');
+      const dist = haversine(me, partner);
+      const distStr = dist >= 1000 ? `${(dist / 1000).toFixed(2)} km` : `${Math.round(dist)} m`;
+      const walkMin = Math.max(1, Math.round(dist / 67));
+      el('compassDist').textContent = `${distStr} · 도보 ${walkMin}분`;
+
+      const bearing = calcBearing(me, partner);
+      const cardDir = cardinalKo(bearing);
+
+      if (phoneHeading !== null) {
+        const rel = ((bearing - phoneHeading) + 360) % 360;
+        el('compassArrow').style.transform = `rotate(${rel}deg)`;
+        el('compassDir').textContent = `${relativeClock(rel)} 방향 (${cardDir})`;
+        el('compassSub').textContent = `내 폰 기준 화살표가 위를 향할 때 직진하세요`;
+      } else {
+        el('compassArrow').style.transform = `rotate(${bearing}deg)`;
+        el('compassDir').textContent = `${cardDir} (${Math.round(bearing)}°)`;
+        el('compassSub').textContent = `상단 '🧭 나침반'을 누르면 폰 회전에 맞춰 화살표가 돕니다`;
       }
+    }
+
+    function formatTime(ts) {
+      if (!ts) return '';
+      const d = new Date(ts);
+      return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
     }
 
     function renderMap() {
@@ -365,24 +515,26 @@
       const bounds = [];
 
       if (partner) {
-        partnerMarker = L.marker([partner.lat, partner.lng], { icon: makeIcon('#f97316') })
+        partnerMarker = L.marker([partner.lat, partner.lng], { icon: makeIcon('#f97316', true) })
           .addTo(map)
           .bindPopup(`🟠 상대방: ${partner.memo || '위치'}`);
         bounds.push([partner.lat, partner.lng]);
 
         el('partnerCard').classList.remove('hidden');
-        el('partnerLabel').textContent = partner.memo ? `🟠 상대방 (${partner.memo})` : '🟠 상대방 위치';
+        el('partnerLabel').innerHTML = `<span class="live-dot"></span>상대방${partner.memo ? ' (' + partner.memo + ')' : ''}`;
+        el('partnerTime').textContent = partner.ts ? `갱신 ${formatTime(partner.ts)}` : '';
         el('partnerDesc').textContent = `위도 ${partner.lat.toFixed(5)}, 경도 ${partner.lng.toFixed(5)}`;
-        updateNavLinks(partner, 'nav');
+        updateNavLinks(partner);
       }
 
       if (me) {
-        myMarker = L.marker([me.lat, me.lng], { icon: makeIcon('#3b82f6') })
+        myMarker = L.marker([me.lat, me.lng], { icon: makeIcon('#3b82f6', liveActive) })
           .addTo(map)
           .bindPopup(`🔵 내 위치: ${me.memo || '여기'}`);
         bounds.push([me.lat, me.lng]);
 
         el('myResult').classList.remove('hidden');
+        el('liveBtn').classList.remove('hidden');
         el('myCoords').textContent = `위도 ${me.lat.toFixed(5)}, 경도 ${me.lng.toFixed(5)}${me.memo ? ' · ' + me.memo : ''}`;
         el('myNavKakao').href = `https://map.kakao.com/link/map/${encodeURIComponent(me.memo || '내 위치')},${me.lat},${me.lng}`;
       }
@@ -393,24 +545,68 @@
           weight: 3,
           dashArray: '6, 6'
         }).addTo(map);
-
-        const dist = haversine(me, partner);
-        const distStr = dist >= 1000 ? `${(dist / 1000).toFixed(2)} km` : `${Math.round(dist)} m`;
-        const walkMin = Math.max(1, Math.round(dist / 67));
-        el('distanceText').textContent = `두 사람 거리 약 ${distStr} (도보 약 ${walkMin}분)`;
-        el('distanceBar').classList.remove('hidden');
-        el('modeBadge').textContent = '양방향 연결됨';
+        el('modeBadge').textContent = liveActive ? '🔴 실시간 연결' : '양방향 연결됨';
+        el('modeBadge').classList.toggle('live', liveActive);
       } else if (partner) {
         el('modeBadge').textContent = '상대방 위치 수신';
       } else if (me) {
-        el('modeBadge').textContent = '공유 준비됨';
+        el('modeBadge').textContent = liveActive ? '🔴 실시간 송신' : '공유 준비됨';
+        el('modeBadge').classList.toggle('live', liveActive);
       }
 
-      if (bounds.length === 1) {
-        map.setView(bounds[0], 16);
-      } else if (bounds.length === 2) {
-        map.fitBounds(bounds, { padding: [45, 45] });
+      updateCompassHUD();
+
+      if (!fittedOnce && bounds.length > 0) {
+        if (bounds.length === 1) map.setView(bounds[0], 16);
+        else map.fitBounds(bounds, { padding: [45, 45] });
+        fittedOnce = true;
       }
+    }
+
+    function ensureRoom() {
+      if (!roomId) {
+        roomId = Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+      }
+      connectMqtt();
+    }
+
+    function connectMqtt() {
+      if (!roomId || mqttClient || typeof mqtt === 'undefined') return;
+      try {
+        mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
+          clientId: 'eodiya_' + uid + '_' + Math.random().toString(16).slice(2, 6),
+          clean: true,
+          reconnectPeriod: 3000
+        });
+        const topic = `eodiya/v1/${roomId}/+`;
+        mqttClient.on('connect', () => {
+          mqttConnected = true;
+          mqttClient.subscribe(topic);
+          if (me) publishMyLocation();
+        });
+        mqttClient.on('message', (_topic, payload) => {
+          try {
+            const data = JSON.parse(payload.toString());
+            if (!data || data.uid === uid) return;
+            if (typeof data.lat === 'number' && typeof data.lng === 'number') {
+              partner = data;
+              renderMap();
+            }
+          } catch {}
+        });
+      } catch {}
+    }
+
+    function publishMyLocation() {
+      if (!me || !roomId || !mqttClient || !mqttConnected) return;
+      const payload = JSON.stringify({
+        uid,
+        lat: me.lat,
+        lng: me.lng,
+        memo: me.memo || '',
+        ts: Date.now()
+      });
+      mqttClient.publish(`eodiya/v1/${roomId}/${uid}`, payload, { retain: true, qos: 0 });
     }
 
     function encodePoint(p) {
@@ -427,12 +623,15 @@
     }
 
     function buildShareUrl() {
+      ensureRoom();
       const base = location.href.split('#')[0];
       const params = new URLSearchParams();
-      if (partner) {
-        // 상대방이 보낸 링크(a)를 내가 받아서 내 위치(b)를 추가해 답장
+      params.set('r', roomId);
+      if (partner && !me) {
         params.set('a', encodePoint(partner));
-        if (me) params.set('b', encodePoint(me));
+      } else if (partner && me) {
+        params.set('a', encodePoint(partner));
+        params.set('b', encodePoint(me));
       } else if (me) {
         params.set('a', encodePoint(me));
       }
@@ -443,10 +642,14 @@
       const hash = location.hash.replace(/^#/, '');
       if (!hash) return;
       const params = new URLSearchParams(hash);
+      const r = params.get('r');
+      if (r) {
+        roomId = r;
+        connectMqtt();
+      }
       const a = decodePoint(params.get('a'));
       const b = decodePoint(params.get('b'));
       if (a && b) {
-        // 내가 a였고 상대방이 b를 붙여서 답장한 경우 또는 그 반대
         partner = a;
         me = b;
         el('myMemo').value = me.memo || '';
@@ -467,24 +670,105 @@
           me = {
             lat: pos.coords.latitude,
             lng: pos.coords.longitude,
-            memo: el('myMemo').value.trim()
+            memo: el('myMemo').value.trim(),
+            ts: Date.now()
           };
+          fittedOnce = false;
+          ensureRoom();
+          publishMyLocation();
           el('myAcc').textContent = `오차 ±${Math.round(pos.coords.accuracy)}m`;
           el('locateBtn').textContent = '📡 내 현재 위치 다시 찍기';
           renderMap();
           showToast('내 위치를 찍었어요!');
         },
         (err) => {
-          el('locateBtn').textContent = '📡 내 현재 위치 찍기';
+          el('locateBtn').textContent = '📡 내 위치 찍기';
           showToast('위치 권한을 허용해 주세요 (' + err.code + ')');
         },
         { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
       );
     });
 
+    function toggleLive(forceState) {
+      const next = typeof forceState === 'boolean' ? forceState : !liveActive;
+      if (next) {
+        if (!navigator.geolocation) return showToast('GPS를 지원하지 않아요');
+        ensureRoom();
+        liveActive = true;
+        el('liveBtn').className = 'btn-live-on';
+        el('liveBtn').textContent = '⏹ 실시간 이동 추적 끄기 (작동 중)';
+        el('myStatusTitle').innerHTML = '<span class="live-dot"></span>실시간 위치 송신 중';
+        watchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            me = {
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+              memo: el('myMemo').value.trim(),
+              ts: Date.now()
+            };
+            el('myAcc').textContent = `오차 ±${Math.round(pos.coords.accuracy)}m`;
+            publishMyLocation();
+            renderMap();
+          },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+        );
+        startCompass(true);
+        showToast('실시간 위치·방향 추적을 켰어요');
+      } else {
+        liveActive = false;
+        if (watchId !== null) {
+          navigator.geolocation.clearWatch(watchId);
+          watchId = null;
+        }
+        el('liveBtn').className = 'btn-live-off';
+        el('liveBtn').textContent = '🔴 실시간 이동 추적 켜기 (자동 갱신)';
+        el('myStatusTitle').textContent = '🔵 내 위치 찍힘';
+        renderMap();
+        showToast('실시간 추적을 껐어요');
+      }
+    }
+
+    el('liveBtn').addEventListener('click', () => toggleLive());
+
+    function handleOrientation(e) {
+      let heading = null;
+      if (typeof e.webkitCompassHeading === 'number') {
+        heading = e.webkitCompassHeading;
+      } else if (e.absolute && typeof e.alpha === 'number') {
+        heading = (360 - e.alpha) % 360;
+      } else if (typeof e.alpha === 'number') {
+        heading = (360 - e.alpha) % 360;
+      }
+      if (heading !== null && !Number.isNaN(heading)) {
+        phoneHeading = heading;
+        updateCompassHUD();
+      }
+    }
+
+    async function startCompass(silent = false) {
+      try {
+        if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+          const res = await DeviceOrientationEvent.requestPermission();
+          if (res !== 'granted') {
+            if (!silent) showToast('나침반 센서 권한이 거부됐어요');
+            return;
+          }
+        }
+        window.addEventListener('deviceorientationabsolute', handleOrientation, true);
+        window.addEventListener('deviceorientation', handleOrientation, true);
+        if (!silent) showToast('나침반 방향 추적 활성화!');
+      } catch {
+        if (!silent) showToast('이 기기에서는 나침반 센서를 사용할 수 없어요');
+      }
+    }
+
+    el('compassBtn').addEventListener('click', () => startCompass(false));
+
     el('myMemo').addEventListener('input', () => {
       if (me) {
         me.memo = el('myMemo').value.trim();
+        publishMyLocation();
         renderMap();
       }
     });
@@ -493,8 +777,11 @@
       me = {
         lat: e.latlng.lat,
         lng: e.latlng.lng,
-        memo: el('myMemo').value.trim()
+        memo: el('myMemo').value.trim(),
+        ts: Date.now()
       };
+      ensureRoom();
+      publishMyLocation();
       el('myAcc').textContent = '지도에서 직접 지정';
       renderMap();
       showToast('핀을 선택한 위치로 옮겼어요');
@@ -504,11 +791,11 @@
       if (!me) return showToast('먼저 내 위치를 찍어 주세요');
       const url = buildShareUrl();
       const text = partner
-        ? `내 위치도 보냈어요! 아래 링크에서 서로 위치 확인하세요.\n${url}`
-        : `지금 여기 있어요! 아래 링크 누르면 바로 길찾기 됩니다.\n${url}`;
+        ? `내 실시간 위치도 공유했어요! 아래 링크에서 서로 위치·방향 확인하세요.\n${url}`
+        : `지금 여기 있어요! 아래 링크 누르면 실시간 위치와 길찾기가 바로 열려요.\n${url}`;
       if (navigator.share) {
         try {
-          await navigator.share({ title: '어디야? 위치 공유', text, url });
+          await navigator.share({ title: '어디야? 실시간 위치 공유', text, url });
           return;
         } catch (e) {
           if (e.name === 'AbortError') return;
