@@ -559,8 +559,13 @@
 
     function formatTime(ts) {
       if (!ts) return '';
+      const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (diff < 10) return '방금 전';
+      if (diff < 60) return `${diff}초 전`;
+      const min = Math.floor(diff / 60);
+      if (min < 60) return `${min}분 전`;
       const d = new Date(ts);
-      return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
+      return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
     }
 
     function getActiveTarget() {
@@ -755,6 +760,7 @@
       if (!roomId) {
         roomId = Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
       }
+      localStorage.setItem('eodiya_room', roomId);
       connectMqtt();
     }
 
@@ -825,11 +831,20 @@
 
     function loadFromHash() {
       const hash = location.hash.replace(/^#/, '');
-      if (!hash) return;
+      if (!hash) {
+        const lastRoom = localStorage.getItem('eodiya_room');
+        if (lastRoom) {
+          roomId = lastRoom;
+          connectMqtt();
+          el('modeBadge').textContent = '이전 방 복구됨';
+        }
+        return;
+      }
       const params = new URLSearchParams(hash);
       const r = params.get('r');
       if (r) {
         roomId = r;
+        localStorage.setItem('eodiya_room', roomId);
         connectMqtt();
       }
       const a = decodePoint(params.get('a'));
@@ -881,14 +896,36 @@
       );
     });
 
+    let wakeLock = null;
+    async function requestWakeLock() {
+      try {
+        if ('wakeLock' in navigator && !wakeLock) {
+          wakeLock = await navigator.wakeLock.request('screen');
+          wakeLock.addEventListener('release', () => { wakeLock = null; });
+        }
+      } catch {}
+    }
+    async function releaseWakeLock() {
+      try {
+        if (wakeLock) {
+          await wakeLock.release();
+          wakeLock = null;
+        }
+      } catch {}
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && liveActive) requestWakeLock();
+    });
+
     function toggleLive(forceState) {
       const next = typeof forceState === 'boolean' ? forceState : !liveActive;
       if (next) {
         if (!navigator.geolocation) return showToast('GPS를 지원하지 않아요');
         ensureRoom();
         liveActive = true;
+        requestWakeLock();
         el('liveBtn').className = 'btn-live-on';
-        el('liveBtn').textContent = '⏹ 실시간 이동 추적 끄기 (작동 중)';
+        el('liveBtn').textContent = '⏹ 실시간 이동 추적 끄기 (화면 꺼짐 방지 중)';
         el('myStatusTitle').innerHTML = '<span class="live-dot"></span>실시간 위치 송신 중';
         watchId = navigator.geolocation.watchPosition(
           (pos) => {
@@ -907,9 +944,10 @@
           { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
         );
         startCompass(true);
-        showToast('실시간 위치·방향 추적을 켰어요');
+        showToast('실시간 추적 + 화면 꺼짐 방지를 켰어요');
       } else {
         liveActive = false;
+        releaseWakeLock();
         if (watchId !== null) {
           navigator.geolocation.clearWatch(watchId);
           watchId = null;
@@ -921,6 +959,10 @@
         showToast('실시간 추적을 껐어요');
       }
     }
+
+    setInterval(() => {
+      if (partners.size > 0) renderParticipants(getActiveTarget());
+    }, 5000);
 
     el('liveBtn').addEventListener('click', () => toggleLive());
 
@@ -1018,6 +1060,7 @@
     });
 
     el('resetBtn').addEventListener('click', () => {
+      localStorage.removeItem('eodiya_room');
       location.href = location.href.split('#')[0];
     });
 
