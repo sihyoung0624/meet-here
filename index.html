@@ -517,6 +517,7 @@
           <button class="btn-ghost" id="copyBtn" style="flex:1;">🔗 링크만 복사</button>
           <a id="myNavKakao" class="nav-btn nav-kakao" style="flex:1; padding:11px;" target="_blank" rel="noopener">내 위치 카카오맵</a>
         </div>
+        <button class="btn-ghost" id="leaveBtn" style="width:100%; color:#fca5a5; border-color:rgba(239,68,68,0.4);">🛑 내 위치 삭제하고 방 나가기</button>
       </div>
     </div>
   </div>
@@ -836,14 +837,24 @@
       });
     }
 
+    function clearMyRetainedLocation() {
+      if (roomId && mqttClient && mqttConnected) {
+        try {
+          mqttClient.publish(`eodiya/v1/${roomId}/${uid}`, '', { retain: true, qos: 0 });
+        } catch {}
+      }
+    }
+
     function handleExpired() {
       if (isExpired) return;
       isExpired = true;
       if (liveActive) toggleLive(false);
+      clearMyRetainedLocation();
       if (mqttClient) {
-        try { mqttClient.end(true); } catch {}
+        const c = mqttClient;
         mqttClient = null;
         mqttConnected = false;
+        setTimeout(() => { try { c.end(true); } catch {} }, 250);
       }
       localStorage.removeItem('eodiya_room');
       localStorage.removeItem('eodiya_room_exp');
@@ -869,9 +880,18 @@
       if (roomId) el('modeBadge').textContent = formatRemaining(roomExpiresAt);
     }
 
+    function generateRoomId() {
+      if (window.crypto && crypto.getRandomValues) {
+        const arr = new Uint8Array(16);
+        crypto.getRandomValues(arr);
+        return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+      }
+      return Math.random().toString(36).slice(2, 10) + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+    }
+
     function ensureRoom() {
       if (!roomId) {
-        roomId = Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
+        roomId = generateRoomId();
       }
       if (!roomExpiresAt) {
         roomExpiresAt = Date.now() + roomTtlMin * 60 * 1000;
@@ -896,10 +916,22 @@
           mqttClient.subscribe(topic);
           if (me) publishMyLocation();
         });
-        mqttClient.on('message', (_topic, payload) => {
+        mqttClient.on('message', (msgTopic, payload) => {
           try {
-            const data = JSON.parse(payload.toString());
+            const raw = payload ? payload.toString() : '';
+            if (!raw) {
+              const goneUid = msgTopic.split('/').pop();
+              if (goneUid && partners.has(goneUid)) {
+                partners.delete(goneUid);
+                const m = partnerMarkers.get(goneUid);
+                if (m) { map.removeLayer(m); partnerMarkers.delete(goneUid); }
+                renderMap();
+              }
+              return;
+            }
+            const data = JSON.parse(raw);
             if (!data || !data.uid || data.uid === uid) return;
+            if (data.exp && Date.now() >= data.exp) return;
             if (typeof data.lat === 'number' && typeof data.lng === 'number') {
               partners.set(data.uid, {
                 ...data,
@@ -913,29 +945,17 @@
     }
 
     function publishMyLocation() {
-      if (!me || !roomId || !mqttClient || !mqttConnected) return;
+      if (!me || !roomId || !mqttClient || !mqttConnected || isExpired) return;
       const payload = JSON.stringify({
         uid,
         name: me.name || '참여자',
         lat: me.lat,
         lng: me.lng,
         memo: me.memo || '',
-        ts: Date.now()
+        ts: Date.now(),
+        exp: roomExpiresAt || undefined
       });
       mqttClient.publish(`eodiya/v1/${roomId}/${uid}`, payload, { retain: true, qos: 0 });
-    }
-
-    function encodePoint(p) {
-      return `${p.lat.toFixed(6)},${p.lng.toFixed(6)},${encodeURIComponent(p.memo || '')},${encodeURIComponent(p.name || '')}`;
-    }
-
-    function decodePoint(str) {
-      if (!str) return null;
-      const [latS, lngS, memoS = '', nameS = ''] = str.split(',');
-      const lat = parseFloat(latS);
-      const lng = parseFloat(lngS);
-      if (Number.isNaN(lat) || Number.isNaN(lng)) return null;
-      return { lat, lng, memo: decodeURIComponent(memoS), name: decodeURIComponent(nameS) };
     }
 
     function buildShareUrl() {
@@ -944,7 +964,6 @@
       const params = new URLSearchParams();
       params.set('r', roomId);
       if (roomExpiresAt) params.set('exp', String(roomExpiresAt));
-      if (me) params.set('a', encodePoint(me));
       return `${base}#${params.toString()}`;
     }
 
@@ -980,15 +999,6 @@
         localStorage.setItem('eodiya_room_exp', String(roomExpiresAt));
         updateExpiryBadge();
         connectMqtt();
-      }
-      const a = decodePoint(params.get('a'));
-      if (a) {
-        partners.set('init_a', {
-          uid: 'init_a',
-          ...a,
-          name: a.name || '방 만든 사람',
-          color: '#f97316'
-        });
       }
       renderMap();
     }
@@ -1213,11 +1223,18 @@
       showToast('모두의 중간지점을 표시했어요!');
     });
 
-    el('resetBtn').addEventListener('click', () => {
+    function leaveAndWipeRoom() {
+      if (liveActive) toggleLive(false);
+      clearMyRetainedLocation();
       localStorage.removeItem('eodiya_room');
       localStorage.removeItem('eodiya_room_exp');
-      location.href = location.href.split('#')[0];
-    });
+      setTimeout(() => {
+        location.href = location.href.split('#')[0];
+      }, 220);
+    }
+
+    el('leaveBtn').addEventListener('click', leaveAndWipeRoom);
+    el('resetBtn').addEventListener('click', leaveAndWipeRoom);
 
     loadFromHash();
   </script>
