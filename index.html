@@ -549,6 +549,7 @@
     let isExpired = false;
     let me = null;                 // { lat, lng, name, memo, ts }
     const partners = new Map();    // uid -> { uid, lat, lng, name, memo, ts, color }
+    const viewers = new Map();     // uid -> { uid, name, ts, hasLoc }
     let selectedTarget = null;     // { type: 'partner', uid } | { type: 'mid', lat, lng, name }
     let myMarker = null;
     const partnerMarkers = new Map();
@@ -702,13 +703,29 @@
     }
 
     function renderParticipants(target) {
-      const count = (me ? 1 : 0) + partners.size;
-      if (partners.size === 0) {
+      const now = Date.now();
+      viewers.forEach((v, k) => {
+        if (now - v.ts > 65000) viewers.delete(k);
+      });
+
+      const activeViewers = Array.from(viewers.values());
+      const viewOnly = activeViewers.filter((v) => !partners.has(v.uid));
+      const totalOthers = partners.size + viewOnly.length;
+
+      if (totalOthers === 0 && !roomId) {
         el('groupCard').classList.add('hidden');
         return;
       }
+      if (totalOthers === 0) {
+        el('groupCard').classList.remove('hidden');
+        el('memberCount').textContent = me ? '1 (다른 접속자 없음)' : '0';
+        el('participantList').innerHTML = '<div style="font-size:12px; color:var(--muted); padding:6px 2px;">현재 이 방에 들어온 다른 사람이 없습니다. 링크를 열면 여기에 바로 표시돼요.</div>';
+        return;
+      }
+
       el('groupCard').classList.remove('hidden');
-      el('memberCount').textContent = count;
+      const totalCount = (me ? 1 : 0) + totalOthers;
+      el('memberCount').textContent = `${totalCount} (열람 ${activeViewers.length}명)`;
 
       const list = el('participantList');
       list.innerHTML = '';
@@ -719,11 +736,12 @@
         item.className = 'participant-item' + (isSel ? ' selected' : '');
         const distText = me ? fmtDist(haversine(me, p)) : '내 위치 미등록';
         const dirText = me ? cardinalKo(calcBearing(me, p)) : '';
+        const isViewing = viewers.has(p.uid);
         item.innerHTML = `
           <div class="p-left">
             <div class="p-dot" style="background:${p.color};"></div>
             <div style="min-width:0;">
-              <div class="p-name">${escapeHtml(p.name || '참여자')}</div>
+              <div class="p-name">${escapeHtml(p.name || '참여자')} ${isViewing ? '<span style="font-size:11px; color:#6ee7b7; font-weight:600;">· 접속 중</span>' : ''}</div>
               <div class="p-memo">${escapeHtml(p.memo || '메모 없음')}</div>
             </div>
           </div>
@@ -737,6 +755,26 @@
           map.setView([p.lat, p.lng], 16);
           renderMap();
         });
+        list.appendChild(item);
+      });
+
+      viewOnly.forEach((v) => {
+        const item = document.createElement('div');
+        item.className = 'participant-item';
+        item.style.opacity = '0.88';
+        item.innerHTML = `
+          <div class="p-left">
+            <div class="p-dot" style="background:#64748b;"></div>
+            <div style="min-width:0;">
+              <div class="p-name">👁️ ${escapeHtml(v.name || '이름 미입력 접속자')}</div>
+              <div class="p-memo">내 위치를 보는 중 (본인 위치 미공유)</div>
+            </div>
+          </div>
+          <div class="p-right">
+            <div class="p-dist" style="color:#93c5fd;">접속 중</div>
+            <div class="p-time">${formatTime(v.ts)}</div>
+          </div>
+        `;
         list.appendChild(item);
       });
     }
@@ -841,6 +879,7 @@
       if (roomId && mqttClient && mqttConnected) {
         try {
           mqttClient.publish(`eodiya/v1/${roomId}/${uid}`, '', { retain: true, qos: 0 });
+          mqttClient.publish(`eodiya/v1/${roomId}/p_${uid}`, '', { retain: true, qos: 0 });
         } catch {}
       }
     }
@@ -859,6 +898,7 @@
       localStorage.removeItem('eodiya_room');
       localStorage.removeItem('eodiya_room_exp');
       partners.clear();
+      viewers.clear();
       partnerMarkers.forEach((m) => map.removeLayer(m));
       partnerMarkers.clear();
       if (myMarker) { map.removeLayer(myMarker); myMarker = null; }
@@ -902,29 +942,68 @@
       connectMqtt();
     }
 
+    function publishPresence() {
+      if (!roomId || !mqttClient || !mqttConnected || isExpired) return;
+      const typedName = el('myName').value.trim();
+      const payload = JSON.stringify({
+        uid,
+        name: typedName || '',
+        hasLoc: !!me,
+        ts: Date.now(),
+        exp: roomExpiresAt || undefined
+      });
+      mqttClient.publish(`eodiya/v1/${roomId}/p_${uid}`, payload, { retain: true, qos: 0 });
+    }
+
     function connectMqtt() {
       if (!roomId || mqttClient || typeof mqtt === 'undefined') return;
       try {
         mqttClient = mqtt.connect('wss://broker.emqx.io:8084/mqtt', {
           clientId: 'eodiya_' + uid + '_' + Math.random().toString(16).slice(2, 6),
           clean: true,
-          reconnectPeriod: 3000
+          reconnectPeriod: 3000,
+          keepalive: 20,
+          will: {
+            topic: `eodiya/v1/${roomId}/p_${uid}`,
+            payload: '',
+            retain: true,
+            qos: 0
+          }
         });
         const topic = `eodiya/v1/${roomId}/+`;
         mqttClient.on('connect', () => {
           mqttConnected = true;
           mqttClient.subscribe(topic);
+          publishPresence();
           if (me) publishMyLocation();
+          renderParticipants(getActiveTarget());
         });
         mqttClient.on('message', (msgTopic, payload) => {
           try {
+            const seg = msgTopic.split('/').pop() || '';
             const raw = payload ? payload.toString() : '';
+            if (seg.startsWith('p_')) {
+              const vUid = seg.slice(2);
+              if (!vUid || vUid === uid) return;
+              if (!raw) {
+                viewers.delete(vUid);
+                renderParticipants(getActiveTarget());
+                return;
+              }
+              const vData = JSON.parse(raw);
+              if (!vData || !vData.uid || vData.uid === uid) return;
+              if (vData.exp && Date.now() >= vData.exp) return;
+              if (Date.now() - (vData.ts || 0) <= 65000) {
+                viewers.set(vData.uid, vData);
+                renderParticipants(getActiveTarget());
+              }
+              return;
+            }
             if (!raw) {
-              const goneUid = msgTopic.split('/').pop();
-              if (goneUid && partners.has(goneUid)) {
-                partners.delete(goneUid);
-                const m = partnerMarkers.get(goneUid);
-                if (m) { map.removeLayer(m); partnerMarkers.delete(goneUid); }
+              if (seg && partners.has(seg)) {
+                partners.delete(seg);
+                const m = partnerMarkers.get(seg);
+                if (m) { map.removeLayer(m); partnerMarkers.delete(seg); }
                 renderMap();
               }
               return;
@@ -1104,9 +1183,12 @@
       }
     }
 
+    let presenceTick = 0;
     setInterval(() => {
       updateExpiryBadge();
-      if (partners.size > 0) renderParticipants(getActiveTarget());
+      presenceTick++;
+      if (presenceTick % 4 === 0) publishPresence();
+      if (partners.size > 0 || viewers.size > 0 || roomId) renderParticipants(getActiveTarget());
     }, 5000);
 
     document.querySelectorAll('#ttlPills .ttl-pill').forEach((btn) => {
@@ -1166,6 +1248,7 @@
 
     ['myName', 'myMemo'].forEach((id) => {
       el(id).addEventListener('input', () => {
+        if (id === 'myName') publishPresence();
         if (me) {
           me.name = currentName();
           me.memo = el('myMemo').value.trim();
