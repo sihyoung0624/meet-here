@@ -373,6 +373,52 @@
     }
     .toast.show { opacity: 1; }
     .hidden { display: none !important; }
+
+    .ttl-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ttl-label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .ttl-pills {
+      display: flex;
+      gap: 6px;
+      flex: 1;
+      justify-content: flex-end;
+    }
+    .ttl-pill {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 6px 11px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .ttl-pill.active {
+      background: rgba(59, 130, 246, 0.22);
+      color: #93c5fd;
+      border-color: var(--primary);
+    }
+    .expired-box {
+      padding: 14px;
+      border-radius: 12px;
+      background: rgba(239, 68, 68, 0.14);
+      border: 1px solid rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+      font-size: 13px;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
   </style>
 </head>
 <body>
@@ -424,11 +470,26 @@
       </div>
     </div>
 
+    <!-- 만료 안내 배너 -->
+    <div id="expiredBox" class="expired-box hidden">
+      <div>⏱️ <strong>이 위치 공유 방의 유효시간이 만료되었어요.</strong><br/>개인정보 보호를 위해 위치 공유가 자동 종료되었습니다.</div>
+      <button class="btn-primary" id="newRoomFromExpiredBtn" style="padding:11px 14px; font-size:14px;">새 모임 방 시작하기</button>
+    </div>
+
     <!-- 내 정보 입력 & 실시간 공유 카드 -->
-    <div class="card">
+    <div class="card" id="mainCard">
       <div class="row">
         <input type="text" id="myName" placeholder="내 이름/닉네임 (예: 조시형)" maxlength="12" style="flex:0.42;" />
         <input type="text" id="myMemo" placeholder="한 줄 메모 (예: 2번 출구)" maxlength="24" style="flex:0.58;" />
+      </div>
+
+      <div class="ttl-row">
+        <span class="ttl-label">⏱️ 링크 유효시간</span>
+        <div class="ttl-pills" id="ttlPills">
+          <button type="button" class="ttl-pill active" data-min="30">30분</button>
+          <button type="button" class="ttl-pill" data-min="180">3시간</button>
+          <button type="button" class="ttl-pill" data-min="720">12시간</button>
+        </div>
       </div>
 
       <button class="btn-primary" id="locateBtn">
@@ -482,6 +543,9 @@
     if (savedName) el('myName').value = savedName;
 
     let roomId = null;
+    let roomTtlMin = 30;
+    let roomExpiresAt = null;
+    let isExpired = false;
     let me = null;                 // { lat, lng, name, memo, ts }
     const partners = new Map();    // uid -> { uid, lat, lng, name, memo, ts, color }
     let selectedTarget = null;     // { type: 'partner', uid } | { type: 'mid', lat, lng, name }
@@ -756,11 +820,65 @@
       }
     }
 
+    function formatRemaining(expMs) {
+      const diff = expMs - Date.now();
+      if (diff <= 0) return '만료됨';
+      const totalMin = Math.ceil(diff / 60000);
+      if (totalMin < 60) return `남은 ${totalMin}분`;
+      const h = Math.floor(totalMin / 60);
+      const m = totalMin % 60;
+      return m > 0 ? `남은 ${h}시간 ${m}분` : `남은 ${h}시간`;
+    }
+
+    function updateTtlPillsUI() {
+      document.querySelectorAll('#ttlPills .ttl-pill').forEach((btn) => {
+        btn.classList.toggle('active', Number(btn.dataset.min) === roomTtlMin);
+      });
+    }
+
+    function handleExpired() {
+      if (isExpired) return;
+      isExpired = true;
+      if (liveActive) toggleLive(false);
+      if (mqttClient) {
+        try { mqttClient.end(true); } catch {}
+        mqttClient = null;
+        mqttConnected = false;
+      }
+      localStorage.removeItem('eodiya_room');
+      localStorage.removeItem('eodiya_room_exp');
+      partners.clear();
+      partnerMarkers.forEach((m) => map.removeLayer(m));
+      partnerMarkers.clear();
+      if (myMarker) { map.removeLayer(myMarker); myMarker = null; }
+      if (midMarker) { map.removeLayer(midMarker); midMarker = null; }
+      if (targetLine) { map.removeLayer(targetLine); targetLine = null; }
+      el('groupCard').classList.add('hidden');
+      el('compassCard').classList.add('hidden');
+      el('mainCard').classList.add('hidden');
+      el('expiredBox').classList.remove('hidden');
+      el('modeBadge').textContent = '만료됨';
+    }
+
+    function updateExpiryBadge() {
+      if (!roomExpiresAt) return;
+      if (Date.now() >= roomExpiresAt) {
+        handleExpired();
+        return;
+      }
+      if (roomId) el('modeBadge').textContent = formatRemaining(roomExpiresAt);
+    }
+
     function ensureRoom() {
       if (!roomId) {
         roomId = Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4);
       }
+      if (!roomExpiresAt) {
+        roomExpiresAt = Date.now() + roomTtlMin * 60 * 1000;
+      }
       localStorage.setItem('eodiya_room', roomId);
+      localStorage.setItem('eodiya_room_exp', String(roomExpiresAt));
+      updateExpiryBadge();
       connectMqtt();
     }
 
@@ -825,6 +943,7 @@
       const base = location.href.split('#')[0];
       const params = new URLSearchParams();
       params.set('r', roomId);
+      if (roomExpiresAt) params.set('exp', String(roomExpiresAt));
       if (me) params.set('a', encodePoint(me));
       return `${base}#${params.toString()}`;
     }
@@ -833,18 +952,33 @@
       const hash = location.hash.replace(/^#/, '');
       if (!hash) {
         const lastRoom = localStorage.getItem('eodiya_room');
-        if (lastRoom) {
+        const lastExp = Number(localStorage.getItem('eodiya_room_exp') || 0);
+        if (lastRoom && (!lastExp || Date.now() < lastExp)) {
           roomId = lastRoom;
+          roomExpiresAt = lastExp || (Date.now() + roomTtlMin * 60 * 1000);
+          localStorage.setItem('eodiya_room_exp', String(roomExpiresAt));
+          updateExpiryBadge();
           connectMqtt();
-          el('modeBadge').textContent = '이전 방 복구됨';
+          el('modeBadge').textContent = `복구 · ${formatRemaining(roomExpiresAt)}`;
+        } else if (lastRoom && lastExp && Date.now() >= lastExp) {
+          localStorage.removeItem('eodiya_room');
+          localStorage.removeItem('eodiya_room_exp');
         }
         return;
       }
       const params = new URLSearchParams(hash);
+      const expParam = Number(params.get('exp') || 0);
+      if (expParam && Date.now() >= expParam) {
+        handleExpired();
+        return;
+      }
       const r = params.get('r');
       if (r) {
         roomId = r;
+        roomExpiresAt = expParam || (Date.now() + roomTtlMin * 60 * 1000);
         localStorage.setItem('eodiya_room', roomId);
+        localStorage.setItem('eodiya_room_exp', String(roomExpiresAt));
+        updateExpiryBadge();
         connectMqtt();
       }
       const a = decodePoint(params.get('a'));
@@ -961,8 +1095,28 @@
     }
 
     setInterval(() => {
+      updateExpiryBadge();
       if (partners.size > 0) renderParticipants(getActiveTarget());
     }, 5000);
+
+    document.querySelectorAll('#ttlPills .ttl-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        roomTtlMin = Number(btn.dataset.min);
+        updateTtlPillsUI();
+        if (roomId) {
+          roomExpiresAt = Date.now() + roomTtlMin * 60 * 1000;
+          localStorage.setItem('eodiya_room_exp', String(roomExpiresAt));
+          updateExpiryBadge();
+          showToast(`유효시간을 ${btn.textContent}으로 바꿨어요`);
+        }
+      });
+    });
+
+    el('newRoomFromExpiredBtn').addEventListener('click', () => {
+      localStorage.removeItem('eodiya_room');
+      localStorage.removeItem('eodiya_room_exp');
+      location.href = location.href.split('#')[0];
+    });
 
     el('liveBtn').addEventListener('click', () => toggleLive());
 
@@ -1061,6 +1215,7 @@
 
     el('resetBtn').addEventListener('click', () => {
       localStorage.removeItem('eodiya_room');
+      localStorage.removeItem('eodiya_room_exp');
       location.href = location.href.split('#')[0];
     });
 
