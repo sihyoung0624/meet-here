@@ -420,6 +420,57 @@
       flex-direction: column;
       gap: 10px;
     }
+
+    .chat-messages {
+      max-height: 180px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+    }
+    .chat-empty {
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+      padding: 10px 0;
+    }
+    .chat-msg {
+      display: flex;
+      flex-direction: column;
+      max-width: 82%;
+      align-self: flex-start;
+      gap: 2px;
+    }
+    .chat-msg.mine {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+    .chat-meta {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .chat-bubble {
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--text);
+      padding: 7px 11px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.4;
+      word-break: break-word;
+    }
+    .chat-msg.mine .chat-bubble {
+      background: var(--primary);
+      color: #fff;
+    }
+    .chat-input-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
   </style>
 </head>
 <body>
@@ -468,6 +519,21 @@
           <a id="navNaver" class="nav-btn nav-naver" target="_blank" rel="noopener">네이버지도</a>
           <a id="navTmap"  class="nav-btn nav-tmap"  target="_blank" rel="noopener">티맵</a>
         </div>
+      </div>
+    </div>
+
+    <!-- 실시간 방 채팅 카드 -->
+    <div id="chatCard" class="card hidden">
+      <div class="row" style="justify-content:space-between;">
+        <span style="font-size:13px; font-weight:700;">💬 실시간 방 채팅</span>
+        <span style="font-size:11px; color:var(--muted);">방 종료 시 자동 삭제</span>
+      </div>
+      <div id="chatMessages" class="chat-messages">
+        <div class="chat-empty">아직 대화가 없어요. 어디쯤인지 한마디 남겨보세요!</div>
+      </div>
+      <div class="chat-input-row">
+        <input type="text" id="chatInput" placeholder="메시지 입력 (예: 2번 출구 앞이에요)" maxlength="200" style="flex:1;" />
+        <button type="button" class="btn-primary" id="chatSendBtn" style="width:auto; padding:11px 16px; font-size:13px;">전송</button>
       </div>
     </div>
 
@@ -565,6 +631,8 @@
     let mqttClient = null;
     let mqttConnected = false;
     let phoneHeading = null;
+    const chatMessages = [];
+    const seenChatIds = new Set();
 
     function showToast(msg) {
       const t = el('toast');
@@ -908,6 +976,7 @@
       if (midMarker) { map.removeLayer(midMarker); midMarker = null; }
       if (targetLine) { map.removeLayer(targetLine); targetLine = null; }
       el('groupCard').classList.add('hidden');
+      el('chatCard').classList.add('hidden');
       el('compassCard').classList.add('hidden');
       el('mainCard').classList.add('hidden');
       el('expiredBox').classList.remove('hidden');
@@ -932,6 +1001,71 @@
       return Math.random().toString(36).slice(2, 10) + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
     }
 
+    function appendChatMessage(msg, shouldScroll = true) {
+      if (!msg || !msg.id || seenChatIds.has(msg.id)) return;
+      seenChatIds.add(msg.id);
+      chatMessages.push(msg);
+      if (roomId) {
+        try {
+          sessionStorage.setItem('eodiya_chat_' + roomId, JSON.stringify(chatMessages.slice(-50)));
+        } catch {}
+      }
+      renderChat(shouldScroll);
+    }
+
+    function renderChat(shouldScroll = true) {
+      const box = el('chatMessages');
+      if (!box) return;
+      if (chatMessages.length === 0) {
+        box.innerHTML = '<div class="chat-empty">아직 대화가 없어요. 어디쯤인지 한마디 남겨보세요!</div>';
+        return;
+      }
+      box.innerHTML = '';
+      chatMessages.forEach((m) => {
+        const div = document.createElement('div');
+        const isMine = m.uid === uid;
+        div.className = 'chat-msg' + (isMine ? ' mine' : '');
+        const d = new Date(m.ts || Date.now());
+        const tStr = `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+        div.innerHTML = `
+          <div class="chat-meta">${isMine ? '나' : escapeHtml(m.name || '참여자')} · ${tStr}</div>
+          <div class="chat-bubble">${escapeHtml(m.text)}</div>
+        `;
+        box.appendChild(div);
+      });
+      if (shouldScroll) box.scrollTop = box.scrollHeight;
+    }
+
+    function loadSavedChat() {
+      if (!roomId) return;
+      try {
+        const saved = JSON.parse(sessionStorage.getItem('eodiya_chat_' + roomId) || '[]');
+        if (Array.isArray(saved)) {
+          saved.forEach((m) => appendChatMessage(m, false));
+          renderChat(true);
+        }
+      } catch {}
+    }
+
+    function sendChatMessage() {
+      const input = el('chatInput');
+      const text = input.value.trim();
+      if (!text || isExpired) return;
+      ensureRoom();
+      const msg = {
+        id: uid + '_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+        uid,
+        name: currentName(),
+        text,
+        ts: Date.now()
+      };
+      input.value = '';
+      appendChatMessage(msg, true);
+      if (mqttClient && mqttConnected) {
+        mqttClient.publish(`eodiya/v1/${roomId}/chat`, JSON.stringify(msg), { retain: false, qos: 0 });
+      }
+    }
+
     function ensureRoom() {
       if (!roomId) {
         roomId = generateRoomId();
@@ -941,6 +1075,7 @@
       }
       localStorage.setItem('eodiya_room', roomId);
       localStorage.setItem('eodiya_room_exp', String(roomExpiresAt));
+      el('chatCard').classList.remove('hidden');
       updateExpiryBadge();
       connectMqtt();
     }
@@ -985,6 +1120,15 @@
           try {
             const seg = msgTopic.split('/').pop() || '';
             const raw = payload ? payload.toString() : '';
+            if (seg === 'chat') {
+              if (!raw) return;
+              const cData = JSON.parse(raw);
+              if (!cData || !cData.text || cData.uid === uid) return;
+              el('chatCard').classList.remove('hidden');
+              appendChatMessage(cData, true);
+              showToast(`💬 ${cData.name || '참여자'}: ${cData.text.slice(0, 24)}`);
+              return;
+            }
             if (seg.startsWith('p_')) {
               const vUid = seg.slice(2);
               if (!vUid || vUid === uid) return;
@@ -1058,6 +1202,8 @@
           roomId = lastRoom;
           roomExpiresAt = lastExp || (Date.now() + roomTtlMin * 60 * 1000);
           localStorage.setItem('eodiya_room_exp', String(roomExpiresAt));
+          el('chatCard').classList.remove('hidden');
+          loadSavedChat();
           updateExpiryBadge();
           connectMqtt();
           el('modeBadge').textContent = `복구 · ${formatRemaining(roomExpiresAt)}`;
@@ -1079,6 +1225,8 @@
         roomExpiresAt = expParam || (Date.now() + roomTtlMin * 60 * 1000);
         localStorage.setItem('eodiya_room', roomId);
         localStorage.setItem('eodiya_room_exp', String(roomExpiresAt));
+        el('chatCard').classList.remove('hidden');
+        loadSavedChat();
         updateExpiryBadge();
         connectMqtt();
       }
@@ -1312,12 +1460,21 @@
     function leaveAndWipeRoom() {
       if (liveActive) toggleLive(false);
       clearMyRetainedLocation();
+      if (roomId) sessionStorage.removeItem('eodiya_chat_' + roomId);
       localStorage.removeItem('eodiya_room');
       localStorage.removeItem('eodiya_room_exp');
       setTimeout(() => {
         location.href = location.href.split('#')[0];
       }, 220);
     }
+
+    el('chatSendBtn').addEventListener('click', sendChatMessage);
+    el('chatInput').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        sendChatMessage();
+      }
+    });
 
     el('leaveBtn').addEventListener('click', leaveAndWipeRoom);
     el('resetBtn').addEventListener('click', leaveAndWipeRoom);
