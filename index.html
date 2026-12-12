@@ -388,6 +388,7 @@
     }
     .ttl-pills {
       display: flex;
+      flex-wrap: wrap;
       gap: 6px;
       flex: 1;
       justify-content: flex-end;
@@ -486,6 +487,8 @@
       <div class="ttl-row">
         <span class="ttl-label">⏱️ 링크 유효시간</span>
         <div class="ttl-pills" id="ttlPills">
+          <button type="button" class="ttl-pill" data-min="5">5분</button>
+          <button type="button" class="ttl-pill" data-min="10">10분</button>
           <button type="button" class="ttl-pill active" data-min="30">30분</button>
           <button type="button" class="ttl-pill" data-min="180">3시간</button>
           <button type="button" class="ttl-pill" data-min="720">12시간</button>
